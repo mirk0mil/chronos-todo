@@ -76,13 +76,8 @@ function init() {
   startClockLoop();
   startTimerLoop();
 
-  // Connect to cloud database if settings exist and cloud is active
-  if (state.storageMode === 'cloud') {
-    connectCloud();
-  } else {
-    render();
-    updateStats();
-  }
+  // Initialize storage mode and UI
+  setStorageMode(state.storageMode);
   
   elements.taskInput.focus();
 }
@@ -251,6 +246,7 @@ function initializeFirebase() {
     const collectionRef = db.collection(colName);
 
     // Setup real-time listener (This enables immediate updates on other devices!)
+    let isInitialSnapshot = true;
     fbUnsubscribe = collectionRef.orderBy('createdAt', 'asc').onSnapshot(
       (snapshot) => {
         let cloudTasks = [];
@@ -258,8 +254,22 @@ function initializeFirebase() {
           cloudTasks.push({ id: doc.id, ...doc.data() });
         });
 
-        // Merge local tasks with cloud tasks (keeping latest mutations)
-        state.tasks = mergeTaskLists(state.tasks, cloudTasks);
+        if (isInitialSnapshot) {
+          isInitialSnapshot = false;
+          // Find local tasks that are missing from the cloud and upload them
+          let cloudIds = new Set(cloudTasks.map(t => t.id));
+          state.tasks.forEach(task => {
+            if (!cloudIds.has(task.id)) {
+              collectionRef.doc(task.id).set(task).catch(e => console.error(e));
+            }
+          });
+          // Merge local and remote for the initial state
+          state.tasks = mergeTaskLists(state.tasks, cloudTasks);
+        } else {
+          // After initial load, Firebase is the absolute source of truth
+          state.tasks = cloudTasks;
+        }
+
         localStorage.setItem('chronos_tasks', JSON.stringify(state.tasks));
         
         render();
@@ -946,17 +956,22 @@ function clearCloudConfig(provider) {
   }
 }
 
-// Load Core Data
 function loadData() {
   const savedTasks = localStorage.getItem('chronos_tasks');
   const savedMode = localStorage.getItem('chronos_storage_mode');
 
   if (savedTasks) {
-    state.tasks = JSON.parse(savedTasks);
+    try {
+      state.tasks = JSON.parse(savedTasks);
+    } catch (e) {
+      console.error("Failed to parse tasks", e);
+    }
   }
   
-  if (savedMode) {
-    state.storageMode = savedMode;
+  if (savedMode && savedMode === 'cloud') {
+    state.storageMode = 'cloud';
+  } else {
+    state.storageMode = 'local';
   }
 }
 
